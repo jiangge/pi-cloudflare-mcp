@@ -1,0 +1,55 @@
+{
+	"name": "@khmuhtadin/pi-cloudflare-mcp",
+	"version": "0.1.0",
+	"description": "Pi extension that bridges pi to the official Cloudflare remote MCP server (Code Mode). Extended API access: DNS, zones, email routing, account, and more.",
+	"private": false,
+	"homepage": "https://github.com/khmuhtadin/pi-cloudflare-mcp#readme",
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/khmuhtadin/pi-cloudflare-mcp.git"
+	},
+	"bugs": {
+		"url": "https://github.com/khmuhtadin/pi-cloudflare-mcp/issues"
+	},
+	"type": "module",
+	"license": "MIT",
+	"author": "khmuhtadin",
+	"keywords": [
+		"pi-package",
+		"pi",
+		"pi-extension",
+		"cloudflare",
+		"mcp",
+		"model-context-protocol",
+		"dns",
+		"email-routing"
+	],
+	"files": [
+		"index.ts",
+		"README.md",
+		"LICENSE",
+		"SECURITY.md"
+	],
+	"pi": {
+		"extensions": [
+			"./index.ts"
+		]
+	},
+	"dependencies": {
+		"@modelcontextprotocol/sdk": "^1.29.0"
+	},
+	"peerDependencies": {
+		"@mariozechner/pi-coding-agent": "*",
+		"typebox": "*"
+	},
+	"devDependencies": {
+		"@mariozechner/pi-coding-agent": "^0.73.0",
+		"@types/node": "^25.6.0",
+		"typebox": "^1.1.37",
+		"typescript": "^6.0.3"
+	},
+	"scripts": {
+		"typecheck": "tsc --noEmit --target ES2022 --module NodeNext --moduleResolution NodeNext --skipLibCheck --types node index.ts",
+		"prepack": "npm run typecheck"
+	}
+}
