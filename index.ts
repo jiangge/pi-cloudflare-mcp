@@ -432,6 +432,36 @@ function normalizeToolNames(
 }
 
 export default function cloudflareMcpExtension(pi: ExtensionAPI) {
+	pi.registerCommand("cloudflare-mcp-connect", {
+		description: "Explicitly connect to the Cloudflare MCP server",
+		handler: async (_args, ctx) => {
+			try {
+				const tools = await listAllTools();
+				ctx.ui.setStatus("cloudflare-mcp", "Cloudflare MCP: connected");
+				ctx.ui.notify(
+					`Cloudflare MCP connected (${tools.length} tools).`,
+					"info",
+				);
+			} catch (error) {
+				const hint = isAuthError(error) ? authResolutionHint() : "";
+				ctx.ui.setStatus("cloudflare-mcp", "Cloudflare MCP: disconnected");
+				ctx.ui.notify(
+					`Cloudflare MCP connection failed: ${asErrorMessage(error)}.${hint}`,
+					isAuthError(error) ? "warning" : "error",
+				);
+			}
+		},
+	});
+
+	pi.registerCommand("cloudflare-mcp-disconnect", {
+		description: "Disconnect from Cloudflare MCP without clearing credentials",
+		handler: async (_args, ctx) => {
+			await disconnectClient();
+			ctx.ui.setStatus("cloudflare-mcp", "Cloudflare MCP: off");
+			ctx.ui.notify("Cloudflare MCP disconnected.", "info");
+		},
+	});
+
 	pi.registerCommand("cloudflare-mcp-auth-url", {
 		description: "Start Cloudflare MCP OAuth and print authorization URL",
 		handler: async (_args, ctx) => {
@@ -520,27 +550,14 @@ export default function cloudflareMcpExtension(pi: ExtensionAPI) {
 			}
 
 			writeConfig({ apiToken });
-			if (ENV_API_TOKEN) {
-				await disconnectClient();
-				ctx.ui.notify(
-					`Cloudflare API token saved to ${CONFIG_PATH}, but CLOUDFLARE_API_TOKEN currently takes precedence.`,
-					"info",
-				);
-				return;
-			}
-
-			try {
-				await reconnect();
-				ctx.ui.notify(
-					`Cloudflare API token saved to ${CONFIG_PATH} and connected.`,
-					"info",
-				);
-			} catch (error) {
-				ctx.ui.notify(
-					`Cloudflare API token saved to ${CONFIG_PATH}, but connection failed: ${asErrorMessage(error)}`,
-					"error",
-				);
-			}
+			await disconnectClient();
+			ctx.ui.setStatus("cloudflare-mcp", "Cloudflare MCP: off");
+			ctx.ui.notify(
+				ENV_API_TOKEN
+					? `Cloudflare API token saved to ${CONFIG_PATH}, but CLOUDFLARE_API_TOKEN currently takes precedence. Run /cloudflare-mcp-connect when needed.`
+					: `Cloudflare API token saved to ${CONFIG_PATH}. Run /cloudflare-mcp-connect when needed.`,
+				"info",
+			);
 		},
 	});
 
@@ -606,8 +623,8 @@ export default function cloudflareMcpExtension(pi: ExtensionAPI) {
 		description: "Clear stored Cloudflare MCP OAuth credentials",
 		handler: async (_args, ctx) => {
 			writeStore({});
-			await reconnect().catch(() => undefined);
-			clientPromise = undefined;
+			await disconnectClient();
+			ctx.ui.setStatus("cloudflare-mcp", "Cloudflare MCP: off");
 			ctx.ui.notify(
 				configuredApiToken()
 					? "Cloudflare MCP OAuth credentials cleared. The configured API token remains active and takes precedence."
@@ -648,6 +665,7 @@ export default function cloudflareMcpExtension(pi: ExtensionAPI) {
 		description: "List tools exposed by the Cloudflare remote MCP server.",
 		promptSnippet: "List Cloudflare MCP tools available on the remote server",
 		promptGuidelines: [
+			"Use cloudflare_mcp_list_tools only after the user explicitly requests a Cloudflare operation.",
 			"Use cloudflare_mcp_list_tools to discover available Cloudflare actions before calling cloudflare_mcp_call_tool.",
 		],
 		parameters: Type.Object({}),
@@ -683,6 +701,7 @@ export default function cloudflareMcpExtension(pi: ExtensionAPI) {
 			"Call any tool exposed by the Cloudflare remote MCP server by name with JSON arguments.",
 		promptSnippet: "Call a Cloudflare MCP tool by name with JSON arguments",
 		promptGuidelines: [
+			"Use cloudflare_mcp_call_tool only after the user explicitly requests a Cloudflare operation.",
 			"Use cloudflare_mcp_call_tool only after knowing the Cloudflare MCP tool name and argument schema.",
 			"For Cloudflare operations, call cloudflare_mcp_list_tools first if the required tool name or arguments are unknown.",
 		],
@@ -717,31 +736,11 @@ export default function cloudflareMcpExtension(pi: ExtensionAPI) {
 	});
 
 	pi.on("session_start", async (_event, ctx) => {
-		ctx.ui.setStatus("cloudflare-mcp", "Cloudflare MCP");
-		try {
-			const tools = await listAllTools();
-			ctx.ui.notify(
-				`Cloudflare MCP connected (${tools.length} tools).`,
-				"info",
-			);
-		} catch (error) {
-			const level = isAuthError(error) ? "warning" : "error";
-			const hint = isAuthError(error) ? authResolutionHint() : "";
-			ctx.ui.notify(
-				`Cloudflare MCP not connected: ${asErrorMessage(error)}.${hint}`,
-				level,
-			);
-		}
+		ctx.ui.setStatus("cloudflare-mcp", "Cloudflare MCP: off");
 	});
 
 	pi.on("session_shutdown", async () => {
-		try {
-			await lastTransport?.close();
-		} catch {
-			// Ignore close errors.
-		}
-		clientPromise = undefined;
-		lastTransport = undefined;
+		await disconnectClient();
 	});
 }
 
@@ -752,7 +751,10 @@ function registerMcpTool(pi: ExtensionAPI, tool: McpTool): void {
 		label: `Cloudflare: ${tool.name}`,
 		description: tool.description ?? `Call Cloudflare MCP tool ${tool.name}`,
 		promptSnippet: `Call Cloudflare MCP tool ${tool.name}`,
-		promptGuidelines: [`Use ${name} for Cloudflare MCP tool ${tool.name}.`],
+		promptGuidelines: [
+			`Use ${name} only after the user explicitly requests a Cloudflare operation.`,
+			`Use ${name} for Cloudflare MCP tool ${tool.name}.`,
+		],
 		parameters: Type.Object({
 			arguments: Type.Optional(
 				Type.Any({

@@ -15,11 +15,31 @@ pi install npm:@khmuhtadin/pi-cloudflare-mcp
 - `cloudflare_mcp_list_tools` — list tools exposed by the Cloudflare MCP server.
 - `cloudflare_mcp_call_tool` — call any Cloudflare MCP tool by `name` with JSON `arguments`.
 
+## Startup behavior
+
+Cloudflare MCP is off when pi starts. The extension registers its local bridge tools and commands, but it does not contact Cloudflare or start OAuth during `session_start`.
+
+Connect only when needed:
+
+```text
+/cloudflare-mcp-connect
+```
+
+You can disconnect without clearing credentials:
+
+```text
+/cloudflare-mcp-disconnect
+```
+
+A direct invocation of `cloudflare_mcp_list_tools`, `cloudflare_mcp_call_tool`, or a dynamically registered `cloudflare_*` tool also connects on demand. These tool calls should only be made after the user explicitly requests a Cloudflare operation.
+
 ## Slash commands
 
+- `/cloudflare-mcp-connect` — explicitly connect to Cloudflare MCP and report the available tool count.
+- `/cloudflare-mcp-disconnect` — close the current Cloudflare MCP connection without clearing OAuth or API-token credentials.
 - `/cloudflare-mcp-auth-url` — start OAuth and print the Cloudflare authorization URL to the terminal. Not required while an API token is active from the environment or config file.
 - `/cloudflare-mcp-auth <full-redirect-url-or-code>` — finish OAuth with the full redirect URL or the `code` value from that URL. Not required while an API token is active from the environment or config file.
-- `/cloudflare-mcp-token-set <token>` — save an API token to the user configuration file with user-only file permissions. If no `CLOUDFLARE_API_TOKEN` environment variable is active, it reconnects with the saved token.
+- `/cloudflare-mcp-token-set <token>` — save an API token to the user configuration file with user-only file permissions and leave Cloudflare MCP disconnected until explicitly needed.
 - `/cloudflare-mcp-token-clear` — remove the API token from the configuration file and disconnect the current client. This does not unset `CLOUDFLARE_API_TOKEN`.
 - `/cloudflare-mcp-token-reload` — reload credentials after editing the configuration file manually by disconnecting the current client; the next connection uses the current process environment and the latest config-file token.
 - `/cloudflare-mcp-config-path` — show the active configuration file path.
@@ -101,7 +121,7 @@ Save a file-backed token:
 /cloudflare-mcp-token-set <paste-token-here>
 ```
 
-The command writes the token to the active config file and never prints the token value. If no `CLOUDFLARE_API_TOKEN` environment variable is set, it reconnects with the file-backed token. If `CLOUDFLARE_API_TOKEN` is set, the saved token is kept for later but the environment token remains active until you unset it and restart pi. Check the source and config path with:
+The command writes the token to the active config file and never prints the token value. It leaves Cloudflare MCP disconnected; run `/cloudflare-mcp-connect` or explicitly invoke a Cloudflare MCP tool when needed. If `CLOUDFLARE_API_TOKEN` is set, the saved token is kept for later but the environment token remains authoritative until you unset it and restart pi. Check the source and config path with:
 
 ```text
 /cloudflare-mcp-token-status
@@ -153,7 +173,7 @@ Credential precedence is:
 2. Configuration-file `apiToken`
 3. OAuth fallback
 
-Environment variables are read when the pi process starts. If you change or unset `CLOUDFLARE_API_TOKEN`, restart pi so the extension sees the new process environment. When an API token is active, it is sent to Cloudflare only as a Bearer authorization header, the local OAuth provider is not used, and stored OAuth credentials are ignored.
+Environment variables are read when the pi process starts. If you change or unset `CLOUDFLARE_API_TOKEN`, restart pi so the extension sees the new process environment. Merely configuring a token does not connect during startup. When a connection is explicitly requested, an active API token is sent to Cloudflare only as a Bearer authorization header, the local OAuth provider is not used, and stored OAuth credentials are ignored.
 
 ### Security notes
 
