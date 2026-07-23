@@ -8,7 +8,13 @@ import type {
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+	chmodSync,
+	existsSync,
+	mkdirSync,
+	readFileSync,
+	writeFileSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { Type } from "typebox";
@@ -31,9 +37,17 @@ const STORE_PATH =
 const REQUEST_TIMEOUT_MS = Number(
 	process.env.CLOUDFLARE_MCP_TIMEOUT_MS ?? 10_000,
 );
-const REQUESTED_SCOPE = process.env.CLOUDFLARE_MCP_SCOPE ?? "read write";
+const REQUESTED_SCOPE = process.env.CLOUDFLARE_MCP_SCOPE?.trim();
+const ENV_API_TOKEN = process.env.CLOUDFLARE_API_TOKEN?.trim();
+const CONFIG_PATH =
+	process.env.CLOUDFLARE_MCP_CONFIG_PATH ??
+	join(dirname(STORE_PATH), "config.json");
 
 type JsonObject = Record<string, unknown>;
+
+type ExtensionConfig = {
+	apiToken?: string;
+};
 
 type AuthStore = {
 	state?: string;
@@ -51,6 +65,37 @@ type McpTool = {
 	description?: string;
 	inputSchema?: JsonObject;
 };
+
+function readConfig(): ExtensionConfig {
+	try {
+		if (!existsSync(CONFIG_PATH)) return {};
+		const value = JSON.parse(readFileSync(CONFIG_PATH, "utf8")) as unknown;
+		if (!value || typeof value !== "object") return {};
+		const apiToken = (value as ExtensionConfig).apiToken;
+		return typeof apiToken === "string" ? { apiToken } : {};
+	} catch {
+		return {};
+	}
+}
+
+function writeConfig(config: ExtensionConfig): void {
+	mkdirSync(dirname(CONFIG_PATH), { recursive: true, mode: 0o700 });
+	writeFileSync(CONFIG_PATH, `${JSON.stringify(config, null, 2)}\n`, {
+		encoding: "utf8",
+		mode: 0o600,
+	});
+	chmodSync(CONFIG_PATH, 0o600);
+}
+
+function configuredApiToken(): string | undefined {
+	return ENV_API_TOKEN || readConfig().apiToken?.trim() || undefined;
+}
+
+function apiTokenSource(): "environment" | "config file" | undefined {
+	if (ENV_API_TOKEN) return "environment";
+	if (readConfig().apiToken?.trim()) return "config file";
+	return undefined;
+}
 
 function readStore(): AuthStore {
 	try {
@@ -84,7 +129,7 @@ class FileOAuthProvider implements OAuthClientProvider {
 			grant_types: ["authorization_code"],
 			response_types: ["code"],
 			token_endpoint_auth_method: "none",
-			scope: REQUESTED_SCOPE,
+			...(REQUESTED_SCOPE ? { scope: REQUESTED_SCOPE } : {}),
 		};
 	}
 
@@ -166,8 +211,31 @@ const provider = new FileOAuthProvider();
 let clientPromise: Promise<Client> | undefined;
 let lastTransport: StreamableHTTPClientTransport | undefined;
 
+function createTransport(): StreamableHTTPClientTransport {
+	const apiToken = configuredApiToken();
+	return new StreamableHTTPClientTransport(new URL(CLOUDFLARE_MCP_URL), {
+		...(apiToken ? {} : { authProvider: provider }),
+		requestInit: {
+			headers: {
+				Accept: "application/json, text/event-stream",
+				...(apiToken ? { Authorization: `Bearer ${apiToken}` } : {}),
+			},
+		},
+	});
+}
+
+function redactSecrets(text: string): string {
+	const secrets = [ENV_API_TOKEN, readConfig().apiToken?.trim()].filter(
+		(secret): secret is string => Boolean(secret),
+	);
+	return secrets.reduce(
+		(redacted, secret) => redacted.split(secret).join("[redacted]"),
+		text,
+	);
+}
+
 function asErrorMessage(error: unknown): string {
-	return error instanceof Error ? error.message : String(error);
+	return redactSecrets(error instanceof Error ? error.message : String(error));
 }
 
 function parseAuthorizationCode(input: string): ParsedAuthorizationCode {
@@ -248,6 +316,13 @@ function isAuthError(error: unknown): boolean {
 	);
 }
 
+function authResolutionHint(format: "inline" | "paragraph" = "inline"): string {
+	const message = configuredApiToken()
+		? "Check the configured API token and its Cloudflare permissions."
+		: "Run /cloudflare-mcp-auth-url first.";
+	return format === "paragraph" ? `\n\n${message}` : ` ${message}`;
+}
+
 function toolText(text: string, details: JsonObject = {}) {
 	return {
 		content: [{ type: "text" as const, text }],
@@ -293,17 +368,7 @@ async function connectClient(signal?: AbortSignal): Promise<Client> {
 			{ name: "pi-cloudflare-mcp", version: "0.1.0" },
 			{ capabilities: {} },
 		);
-		const transport = new StreamableHTTPClientTransport(
-			new URL(CLOUDFLARE_MCP_URL),
-			{
-				authProvider: provider,
-				requestInit: {
-					headers: {
-						Accept: "application/json, text/event-stream",
-					},
-				},
-			},
-		);
+		const transport = createTransport();
 		lastTransport = transport;
 		try {
 			await client.connect(transport, { signal, timeout: REQUEST_TIMEOUT_MS });
@@ -317,13 +382,18 @@ async function connectClient(signal?: AbortSignal): Promise<Client> {
 	return clientPromise;
 }
 
-async function reconnect(signal?: AbortSignal): Promise<Client> {
+async function disconnectClient(): Promise<void> {
 	try {
 		await lastTransport?.close();
 	} catch {
 		// Ignore close errors.
 	}
 	clientPromise = undefined;
+	lastTransport = undefined;
+}
+
+async function reconnect(signal?: AbortSignal): Promise<Client> {
+	await disconnectClient();
 	return connectClient(signal);
 }
 
@@ -365,6 +435,14 @@ export default function cloudflareMcpExtension(pi: ExtensionAPI) {
 	pi.registerCommand("cloudflare-mcp-auth-url", {
 		description: "Start Cloudflare MCP OAuth and print authorization URL",
 		handler: async (_args, ctx) => {
+			if (configuredApiToken()) {
+				ctx.ui.notify(
+					"A Cloudflare API token is configured; OAuth authorization is not required and stored OAuth credentials are ignored.",
+					"info",
+				);
+				return;
+			}
+
 			try {
 				await reconnect();
 				ctx.ui.notify("Cloudflare MCP already connected.", "info");
@@ -388,6 +466,14 @@ export default function cloudflareMcpExtension(pi: ExtensionAPI) {
 		description:
 			"Finish Cloudflare MCP OAuth: /cloudflare-mcp-auth <authorization_code_or_full_redirect_url>",
 		handler: async (args, ctx) => {
+			if (configuredApiToken()) {
+				ctx.ui.notify(
+					"A Cloudflare API token is configured; OAuth authorization is not required and stored OAuth credentials are ignored.",
+					"info",
+				);
+				return;
+			}
+
 			const parsed = parseAuthorizationCode(args);
 			if (!parsed.ok) {
 				ctx.ui.notify(
@@ -407,19 +493,7 @@ export default function cloudflareMcpExtension(pi: ExtensionAPI) {
 			}
 
 			try {
-				if (!lastTransport) {
-					lastTransport = new StreamableHTTPClientTransport(
-						new URL(CLOUDFLARE_MCP_URL),
-						{
-							authProvider: provider,
-							requestInit: {
-								headers: {
-									Accept: "application/json, text/event-stream",
-								},
-							},
-						},
-					);
-				}
+				if (!lastTransport) lastTransport = createTransport();
 				await lastTransport.finishAuth(parsed.code);
 				await reconnect();
 				ctx.ui.notify("Cloudflare MCP authorized and connected.", "info");
@@ -432,13 +506,89 @@ export default function cloudflareMcpExtension(pi: ExtensionAPI) {
 		},
 	});
 
+	pi.registerCommand("cloudflare-mcp-token-set", {
+		description:
+			"Save a Cloudflare API token: /cloudflare-mcp-token-set <token>",
+		handler: async (args, ctx) => {
+			const apiToken = args.trim();
+			if (!apiToken) {
+				ctx.ui.notify(
+					"Missing API token. Usage: /cloudflare-mcp-token-set <token>",
+					"error",
+				);
+				return;
+			}
+
+			writeConfig({ apiToken });
+			if (ENV_API_TOKEN) {
+				await disconnectClient();
+				ctx.ui.notify(
+					`Cloudflare API token saved to ${CONFIG_PATH}, but CLOUDFLARE_API_TOKEN currently takes precedence.`,
+					"info",
+				);
+				return;
+			}
+
+			try {
+				await reconnect();
+				ctx.ui.notify(
+					`Cloudflare API token saved to ${CONFIG_PATH} and connected.`,
+					"info",
+				);
+			} catch (error) {
+				ctx.ui.notify(
+					`Cloudflare API token saved to ${CONFIG_PATH}, but connection failed: ${asErrorMessage(error)}`,
+					"error",
+				);
+			}
+		},
+	});
+
+	pi.registerCommand("cloudflare-mcp-token-clear", {
+		description: "Remove the API token from the Cloudflare MCP config file",
+		handler: async (_args, ctx) => {
+			writeConfig({});
+			await disconnectClient();
+			ctx.ui.notify(
+				ENV_API_TOKEN
+					? `Config-file API token cleared. CLOUDFLARE_API_TOKEN remains active. Config: ${CONFIG_PATH}`
+					: `Config-file API token cleared. OAuth will be used on the next connection. Config: ${CONFIG_PATH}`,
+				"info",
+			);
+		},
+	});
+
+	pi.registerCommand("cloudflare-mcp-token-reload", {
+		description: "Reload the Cloudflare API token after editing the config file",
+		handler: async (_args, ctx) => {
+			await disconnectClient();
+			const source = apiTokenSource();
+			ctx.ui.notify(
+				source
+					? `Cloudflare MCP credentials reloaded; API token source: ${source}.`
+					: "Cloudflare MCP credentials reloaded; OAuth will be used on the next connection.",
+				"info",
+			);
+		},
+	});
+
+	pi.registerCommand("cloudflare-mcp-config-path", {
+		description: "Show the Cloudflare MCP config file path",
+		handler: async (_args, ctx) => {
+			ctx.ui.notify(`Cloudflare MCP config: ${CONFIG_PATH}`, "info");
+		},
+	});
+
 	pi.registerCommand("cloudflare-mcp-token-status", {
 		description:
-			"Show Cloudflare MCP OAuth token status without exposing token values",
+			"Show Cloudflare MCP OAuth/API token status without exposing token values",
 		handler: async (_args, ctx) => {
 			const store = readStore();
 			const tokens = store.tokens;
+			const source = apiTokenSource();
 			const message = [
+				`api_token: ${source ? `configured (${source})` : "missing"}`,
+				`config_path: ${CONFIG_PATH}`,
 				`client_id: ${store.clientInformation?.client_id ? "present" : "missing"}`,
 				`access_token: ${tokens?.access_token ? "present" : "missing"}`,
 				`refresh_token: ${tokens?.refresh_token ? "present" : "missing"}`,
@@ -447,7 +597,7 @@ export default function cloudflareMcpExtension(pi: ExtensionAPI) {
 			].join(" | ");
 			ctx.ui.notify(
 				`Cloudflare MCP token status: ${message}`,
-				tokens?.refresh_token ? "info" : "warning",
+				source || tokens?.refresh_token ? "info" : "warning",
 			);
 		},
 	});
@@ -459,7 +609,9 @@ export default function cloudflareMcpExtension(pi: ExtensionAPI) {
 			await reconnect().catch(() => undefined);
 			clientPromise = undefined;
 			ctx.ui.notify(
-				"Cloudflare MCP credentials cleared. Run /cloudflare-mcp-auth-url to authorize again.",
+				configuredApiToken()
+					? "Cloudflare MCP OAuth credentials cleared. The configured API token remains active and takes precedence."
+					: "Cloudflare MCP OAuth credentials cleared. Run /cloudflare-mcp-auth-url to authorize again.",
 				"info",
 			);
 		},
@@ -481,9 +633,7 @@ export default function cloudflareMcpExtension(pi: ExtensionAPI) {
 				}
 				ctx.ui.notify(`Registered ${count} Cloudflare MCP tool(s).`, "info");
 			} catch (error) {
-				const hint = isAuthError(error)
-					? " Run /cloudflare-mcp-auth-url first."
-					: "";
+				const hint = isAuthError(error) ? authResolutionHint() : "";
 				ctx.ui.notify(
 					`Could not register Cloudflare MCP tools: ${asErrorMessage(error)}.${hint}`,
 					"error",
@@ -517,9 +667,7 @@ export default function cloudflareMcpExtension(pi: ExtensionAPI) {
 					{ count: tools.length },
 				);
 			} catch (error) {
-				const hint = isAuthError(error)
-					? "\n\nAuthorize first with /cloudflare-mcp-auth-url."
-					: "";
+				const hint = isAuthError(error) ? authResolutionHint("paragraph") : "";
 				return toolText(
 					`Failed to list Cloudflare MCP tools: ${asErrorMessage(error)}${hint}`,
 					{ error: asErrorMessage(error) },
@@ -559,9 +707,7 @@ export default function cloudflareMcpExtension(pi: ExtensionAPI) {
 					result: result as JsonObject,
 				});
 			} catch (error) {
-				const hint = isAuthError(error)
-					? "\n\nAuthorize first with /cloudflare-mcp-auth-url."
-					: "";
+				const hint = isAuthError(error) ? authResolutionHint("paragraph") : "";
 				return toolText(
 					`Failed to call Cloudflare MCP tool: ${asErrorMessage(error)}${hint}`,
 					{ error: asErrorMessage(error) },
@@ -580,9 +726,7 @@ export default function cloudflareMcpExtension(pi: ExtensionAPI) {
 			);
 		} catch (error) {
 			const level = isAuthError(error) ? "warning" : "error";
-			const hint = isAuthError(error)
-				? " Run /cloudflare-mcp-auth-url to authorize."
-				: "";
+			const hint = isAuthError(error) ? authResolutionHint() : "";
 			ctx.ui.notify(
 				`Cloudflare MCP not connected: ${asErrorMessage(error)}.${hint}`,
 				level,
@@ -631,9 +775,7 @@ function registerMcpTool(pi: ExtensionAPI, tool: McpTool): void {
 					result: result as JsonObject,
 				});
 			} catch (error) {
-				const hint = isAuthError(error)
-					? "\n\nAuthorize first with /cloudflare-mcp-auth-url."
-					: "";
+				const hint = isAuthError(error) ? authResolutionHint("paragraph") : "";
 				return toolText(
 					`Failed to call Cloudflare MCP tool ${tool.name}: ${asErrorMessage(error)}${hint}`,
 					{ error: asErrorMessage(error) },
