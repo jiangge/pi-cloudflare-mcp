@@ -566,6 +566,7 @@ export default function cloudflareMcpExtension(pi: ExtensionAPI) {
 		handler: async (_args, ctx) => {
 			writeConfig({});
 			await disconnectClient();
+			ctx.ui.setStatus("cloudflare-mcp", "Cloudflare MCP: off");
 			ctx.ui.notify(
 				ENV_API_TOKEN
 					? `Config-file API token cleared. CLOUDFLARE_API_TOKEN remains active. Config: ${CONFIG_PATH}`
@@ -579,6 +580,7 @@ export default function cloudflareMcpExtension(pi: ExtensionAPI) {
 		description: "Reload the Cloudflare API token after editing the config file",
 		handler: async (_args, ctx) => {
 			await disconnectClient();
+			ctx.ui.setStatus("cloudflare-mcp", "Cloudflare MCP: off");
 			const source = apiTokenSource();
 			ctx.ui.notify(
 				source
