@@ -311,14 +311,18 @@ function isAuthError(error: unknown): boolean {
 	return (
 		message.includes("unauthorized") ||
 		message.includes("authorization") ||
+		message.includes("authentication") ||
+		message.includes("insufficient_scope") ||
+		message.includes("insufficient permissions") ||
 		message.includes("401") ||
+		message.includes("403") ||
 		message.includes("oauth")
 	);
 }
 
 function authResolutionHint(format: "inline" | "paragraph" = "inline"): string {
 	const message = configuredApiToken()
-		? "Check the configured API token and its Cloudflare permissions."
+		? "Check the configured API token and its Cloudflare permissions. Account API tokens must include Account > Account Resources > Read so Cloudflare MCP can resolve the account."
 		: "Run /cloudflare-mcp-auth-url first.";
 	return format === "paragraph" ? `\n\n${message}` : ` ${message}`;
 }

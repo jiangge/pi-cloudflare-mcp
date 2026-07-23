@@ -106,9 +106,10 @@ The official Cloudflare MCP server supports API tokens in addition to OAuth. API
    | `Zone` | `Page Rules` | Use `Read` for listing/viewing page rules; use `Edit` for create/update/delete operations. |
    | `Zone` | `Rulesets` | Use `Read` for listing/viewing zone rulesets; use `Edit` for create/update/delete operations. |
    | `Zone` | `DNS` | Use `Read` for listing/viewing DNS records; use `Edit` for create/update/delete operations. |
+   | `Account` | `Account Resources` | **Required with an Account API Token.** Add `Read` so Cloudflare MCP can identify the account associated with the token. |
    | `Account` | `Rulesets` | Add this only if you will use account-scoped ruleset tools; choose `Read` or `Edit` by the same view-versus-mutate rule. |
 
-   Add any other Cloudflare permissions required by the specific MCP tools you call. Prefer `Read` for discovery and audit workflows, and grant `Edit` only for tools that must modify Cloudflare resources.
+   Add any other Cloudflare permissions required by the specific MCP tools you call. Prefer `Read` for discovery and audit workflows, and grant `Edit` only for tools that must modify Cloudflare resources. If `/cloudflare-mcp-connect` returns `insufficient_scope`, verify that an Account API Token includes **Account → Account Resources → Read**.
 5. Under **Zone Resources**, choose the narrowest zone access that works, such as **Include** → **Specific zone** → `<your-zone>`. Use **All zones** only when the token must operate across multiple zones.
 6. Under **Account Resources**, include the specific account only when you added account-scoped permissions or plan to call account-scoped tools.
 7. Continue to the summary and create the token. Cloudflare shows the token value only once; copy it immediately into a password manager or your local config, then close the page. If you lose or expose the token, rotate it or create a replacement in Cloudflare.
